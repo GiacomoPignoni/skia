@@ -154,6 +154,17 @@
         return surface;
       }
 
+      CanvasKit.Surface.prototype.updateFromSource = function(src, width, height, srcIsPremul) {
+        CanvasKit.setCurrentContext(this._context);
+        const GLctx = GL.currentContext.GLctx;
+        const texId = this._getTextureID();
+
+        GLctx.bindTexture(GLctx.TEXTURE_2D, GL.textures[texId]);
+        GLctx.texSubImage2D(GLctx.TEXTURE_2D, 0, 0, 0, width, height, GLctx.RGBA, GLctx.UNSIGNED_BYTE, src);
+        GLctx.bindTexture(GLctx.TEXTURE_2D, null);
+        this._resetContext();
+      }
+
       // idOrElement can be of types:
       //  - String - in which case it is interpreted as an id of a
       //          canvas element.
@@ -393,6 +404,173 @@
         }
         return null;
       };
+
+      CanvasKit.Surface.prototype.readPixelsGL2 = function(pixels, grContext) {    
+        CanvasKit.setCurrentContext(this._context);
+        const GLctx = GL.currentContext.GLctx;
+        const prevFboId = GLctx.getParameter(GLctx.FRAMEBUFFER_BINDING);
+        GLctx.bindFramebuffer(GLctx.FRAMEBUFFER, GL.framebuffers[this._getFramebufferID()]);
+        GLctx.readPixels(0, 0, this.width(), this.height(), GLctx.RGBA, GLctx.UNSIGNED_BYTE, pixels);
+        GLctx.bindFramebuffer(GLctx.FRAMEBUFFER, prevFboId);
+      }
+
+      CanvasKit.Surface.prototype.readPixelsGL = function(pixels, grContext) {
+        const yuv_shader = `
+        uniform float2 u_tex_size;
+        uniform shader u_tex;
+        
+        float4 conversion_y = float4(0.2126, 0.7152, 0.0722, 0.0);
+        float4 conversion_u = float4(-0.11457, -0.38543, 0.5, 0.5);
+        float4 conversion_v = float4(0.5, -0.45415, -0.04585, 0.5);
+         
+        float2 index_to_position(float index, float2 size, float m) {
+            return float2(mod(index * m, size.x), floor((index * m) / size.x) * m) + float2(0.5);
+        }
+
+        vec4 tex(vec2 position) {
+          vec4 color =  u_tex.eval(position);
+          // return vec4(pow(color.rgb, vec3(1.0 / 2.2)), color.a);
+          // return vec4(pow(color.rgb, vec3(2.2)), color.a);
+          return color;
+        }
+         
+        float4 main(float2 coords) {
+            float2 size = float2(u_tex_size.xy);
+            float out_width = size.x + size.x / 2.;
+            float2 step = (float2(1.) / size);
+
+            float y = (size.y / 4.0 - (coords.y + 0.5));
+            float global_index = (coords.x - 0.5) + y * out_width;
+            
+            float ustart = size.x * size.y;
+            float vstart = (ustart + ustart / 4);
+
+            float4 out_color;
+            for (int i = 0; i < 4; i++) {
+              float4 conv;    
+              float4 color;
+              float index = global_index * 4 + float(i);
+
+              if (index < ustart) { 
+                float2 position = index_to_position(index, size, 1.0);
+                color = tex(position);
+                conv = conversion_y;
+              } else { 
+                  float2 position = index_to_position(index - (index < vstart ? ustart : vstart), size, 2.0);
+                  color =  tex(position) / 4.0;
+                  color += tex(position + float2(step.x, 0.0)) / 4.0;
+                  color += tex(position + float2(0.0, step.y)) / 4.0; 
+                  color += tex(position + step) / 4.0;
+                  conv = (index < vstart) ? conversion_u : conversion_v;
+              } 
+              
+              out_color[i] = dot(float4(color.rgb, 1.0), conv);
+            }
+            // out_color[0] = float(y) / 255.; 
+            return out_color;
+        }
+        `;
+        
+        CanvasKit.setCurrentContext(this._context);
+        const GLctx = GL.currentContext.GLctx;
+        const prevFboId = GLctx.getParameter(GLctx.FRAMEBUFFER_BINDING);
+        let width = this.width();
+        let height = this.height();
+
+        // RGBA >= to handle alignment, which is ignroed for now
+        if (pixels.length >= width * height * 4) {
+          const fboId = this._getFramebufferID();
+          GLctx.bindFramebuffer(GLctx.FRAMEBUFFER, GL.framebuffers[fboId]);
+          GLctx.readPixels(0, 0, this.width(), this.height(), GLctx.RGBA, GLctx.UNSIGNED_BYTE, pixels);
+          GLctx.bindFramebuffer(GLctx.FRAMEBUFFER, prevFboId);
+          return;
+        }
+
+        // Align up 
+        width = Math.floor((width + 31) / 32) * 32;
+        height = Math.floor((height + 31) / 32) * 32;
+        
+        const RGBA_SIZE = 4;
+        const imageConfig = {
+          'width': width + width / 2,
+          'height': height / RGBA_SIZE,
+          'alphaType': CanvasKit.AlphaType.Premul,
+          'colorSpace': CanvasKit.ColorSpace.SRGB,
+          'colorType': CanvasKit.ColorType.RGBA_8888,
+        }; 
+        
+       
+        const sizeMatches = (s, w, h) => s.width() === w && s.height() === h;
+
+        // Patching engine diffs
+        const isNewGrContext = () => grContext == undefined ? false : grContext !== window._yuv_surface.grContext;
+        
+        if (window._yuv_surface === undefined || 
+          !sizeMatches(window._yuv_surface, imageConfig.width, imageConfig.height) ||
+          isNewGrContext()) {
+
+          if (window._yuv_surface !== undefined) {
+            window._yuv_surface.delete();
+          }
+
+          const _grContext = grContext === undefined ? this._getGrContext() : grContext;
+          _grContext._context = this._context;
+          const surface = CanvasKit.MakeRenderTarget(_grContext, imageConfig);
+          if (surface == null) {
+            throw 'Failed to create yuv surface';
+          }
+          surface._grContext = _grContext;
+          surface._fboId = surface._getFramebufferID();
+          window._yuv_surface = surface;
+
+          if (window._yuv_factory !== undefined) {
+            window._yuv_factory.delete();
+          }
+          window._yuv_factory = CanvasKit.RuntimeEffect.Make(yuv_shader); 
+          if (window._yuv_factory == null) {
+            throw 'Failed to create yuv runtime effect factory';
+          }    
+        }
+
+        const image = this.makeImageSnapshot();
+        if (image == null) {
+          throw 'Failed to make image snapshot of surface';
+        }
+
+        const imageShader = image.makeShaderOptions(
+            CanvasKit.TileMode.Clamp,
+            CanvasKit.TileMode.Clamp,
+            CanvasKit.FilterMode.Linear,
+            CanvasKit.MipmapMode.None,
+        );
+
+        if (imageShader == null) {
+          throw 'Failed to create image shader';
+        }
+        
+        const shader = window._yuv_factory.makeShaderWithChildren(
+          [width, height],
+          [imageShader],
+        );
+
+        const yuv_surface = window._yuv_surface;
+        const canvas = yuv_surface.getCanvas();
+        canvas.clear(CanvasKit.TRANSPARENT);
+        const paint = new CanvasKit.Paint();
+        paint.setShader(shader);
+        canvas.drawPaint(paint);
+        yuv_surface.flush();
+        
+        paint.delete();
+        shader.delete();
+        imageShader.delete();
+        image.delete();
+        
+        GLctx.bindFramebuffer(GLctx.FRAMEBUFFER, GL.framebuffers[yuv_surface._fboId]);
+        GLctx.readPixels(0, 0, imageConfig.width, imageConfig.height, GLctx.RGBA, GLctx.UNSIGNED_BYTE, pixels);
+
+        GLctx.bindFramebuffer(GLctx.FRAMEBUFFER, prevFboId);
+      }
 
     });
 }(Module)); // When this file is loaded in, the high level object is "Module";
