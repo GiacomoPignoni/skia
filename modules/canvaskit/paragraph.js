@@ -68,6 +68,11 @@
       typeface.delete();
     }
 
+    CanvasKit.TypefaceFontProvider.prototype.registerFontFromTypeface = function(typeface, family) {
+      var familyPtr = cacheOrCopyString(family);
+      this._registerFont(typeface, familyPtr);
+    }
+
     // These helpers fill out all fields, because emscripten complains if we
     // have undefined and it expects, for example, a float.
     // TODO(kjlubick) For efficiency, we should probably just return opaque WASM objects so we do
