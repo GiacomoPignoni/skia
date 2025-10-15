@@ -48,6 +48,7 @@ var CanvasKit = {
   MakeImageFromEncoded: function() {},
   MakeImageFromCanvasImageSource: function() {},
   MakeOnScreenGLSurface: function() {},
+  updateFromSource: function() {},
   MakeRenderTarget: function() {},
   MakePicture: function() {},
   MakeSWCanvasSurface: function() {},
@@ -483,6 +484,7 @@ var CanvasKit = {
     // public API (from C++ and JS bindings)
     Make: function() {},
     registerFont: function() {},
+    registerFontFromTypeface: function() {},
 
     // private API
     _registerFont: function() {},
@@ -786,6 +788,7 @@ var CanvasKit = {
       getCanvas: function() {},
       makeImageFromTexture: function() {},
       makeImageFromTextureSource: function() {},
+      readPixelsGL: function() {},
       /** @return {CanvasKit.Image} */
       makeImageSnapshot: function() {},
       makeSurface: function() {},
@@ -796,6 +799,9 @@ var CanvasKit = {
     _flush: function() {},
     _getCanvas: function() {},
     _makeImageFromTexture: function() {},
+    _getTextureID: function() {},
+    _getFramebufferID: function() {},
+    _getGrContext: function() {},
     _makeImageSnapshot: function() {},
     _makeSurface: function() {},
     _makeRasterDirect: function() {},

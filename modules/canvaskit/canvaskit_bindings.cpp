@@ -2400,6 +2400,25 @@ EMSCRIPTEN_BINDINGS(Skia) {
                                                deleteJSTexture,
                                                releaseCtx);
          }))
+        .function("_getFramebufferID", optional_override([](SkSurface& self) -> int {
+            GrBackendRenderTarget backend = SkSurfaces::GetBackendRenderTarget(&self, SkSurfaces::BackendHandleAccess::kFlushRead);
+            GrGLFramebufferInfo fbInfo;
+            if (GrBackendRenderTargets::GetGLFramebufferInfo(backend, &fbInfo)) {
+                return fbInfo.fFBOID;
+            }
+            return -1;
+        }))
+        .function("_getTextureID", optional_override([](SkSurface& self) -> int {
+            GrBackendTexture backend = SkSurfaces::GetBackendTexture(&self, SkSurfaces::BackendHandleAccess::kFlushRead);
+            GrGLTextureInfo glInfo;
+            if (GrBackendTextures::GetGLTextureInfo(backend, &glInfo)) {
+                return glInfo.fID;
+            }
+            return -1;
+        }))
+        .function("_getGrContext", optional_override([](SkSurface& self) -> sk_sp<GrDirectContext> {
+            return sk_sp<GrDirectContext>(GrAsDirectContext(self.getCanvas()->recordingContext()));
+        }))
 #endif  // CK_ENABLE_WEBGL
 #ifdef CK_ENABLE_WEBGPU
         .function("_replaceBackendTexture", optional_override([](SkSurface& self,
